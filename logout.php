@@ -1,7 +1,11 @@
 <?php
-session_start();
-session_unset();
+require_once 'includes/app.php';
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    header('Location: index.php');
+    exit;
+}
+verify_csrf();
+$_SESSION = [];
 session_destroy();
-echo "<script>alert('Berhasil logout!'); window.location='login.php';</script>";
+header('Location: index.php');
 exit;
-?>

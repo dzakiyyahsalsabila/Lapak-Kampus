@@ -1,214 +1,106 @@
 <?php
-session_start();
-if (!isset($_SESSION['login'])) {
-    header("Location: login.php");
-    exit;
-}
-include 'koneksi.php';
+require_once 'includes/app.php';
+$user = require_login();
+$page_title = 'Tambah Produk';
+$active_page = 'my-products';
+$category_stmt = $conn->prepare('SELECT id, nama_kategori FROM categories ORDER BY nama_kategori');
+$category_stmt->execute();
+$categories = $category_stmt->get_result();
+$error = '';
 
-$error = "";
-$sukses = "";
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    verify_csrf();
+    $name = trim((string) ($_POST['nama_produk'] ?? ''));
+    $category_choice = $_POST['category_id'] ?? '';
+    $new_category_input = $_POST['new_category_name'] ?? '';
+    $new_category_name = is_string($new_category_input) ? trim($new_category_input) : '';
+    $price = filter_input(INPUT_POST, 'harga', FILTER_VALIDATE_INT);
+    $condition = $_POST['kondisi'] ?? '';
+    $description = trim((string) ($_POST['deskripsi'] ?? ''));
+    $allowed_conditions = ['Baru', 'Bekas'];
 
-if (isset($_POST['submit'])) {
-    $nama_produk = mysqli_real_escape_string($koneksi, $_POST['nama_produk']);
-    $kategori    = mysqli_real_escape_string($koneksi, $_POST['kategori']);
-    $harga       = mysqli_real_escape_string($koneksi, $_POST['harga']);
-    $deskripsi   = mysqli_real_escape_string($koneksi, $_POST['deskripsi']);
-    $user_id     = $_SESSION['user_id']; // ID user yang sedang login
-
-    // Proses Upload Foto
-    $nama_file   = $_FILES['foto']['name'];
-    $ukuran_file = $_FILES['foto']['size'];
-    $tmp_file    = $_FILES['foto']['tmp_name'];
-    $ekstensi    = strtolower(pathinfo($nama_file, PATHINFO_EXTENSION));
-    $ekstensi_valid = ['jpg', 'jpeg', 'png'];
-
-    if (in_array($ekstensi, $ekstensi_valid)) {
-        if ($ukuran_file <= 2 * 1024 * 1024) { // Maksimal 2MB
-            $nama_file_baru = uniqid() . '.' . $ekstensi;
-            
-            // Pastikan folder 'uploads' sudah ada
-            if (!is_dir('uploads')) {
-                mkdir('uploads', 0777, true);
-            }
-
-            if (move_uploaded_file($tmp_file, 'uploads/' . $nama_file_baru)) {
-                $query = "INSERT INTO products (user_id, nama_produk, kategori, harga, deskripsi, foto) 
-                          VALUES ('$user_id', '$nama_produk', '$kategori', '$harga', '$deskripsi', '$nama_file_baru')";
-                
-                if (mysqli_query($koneksi, $query)) {
-                    $sukses = "Produk berhasil ditambahkan!";
-                    header("refresh:2;url=index.php");
-                } else {
-                    $error = "Gagal menyimpan ke database: " . mysqli_error($koneksi);
-                }
-            } else {
-                $error = "Gagal mengupload gambar.";
-            }
-        } else {
-            $error = "Ukuran gambar terlalu besar! Maksimal 2MB.";
-        }
+    if ($name === '' || strlen($name) > 150 || $category_choice === '' || ($category_choice === 'new' && $new_category_name === '') || !$price || $price < 1 || !in_array($condition, $allowed_conditions, true) || $description === '') {
+        $error = 'Lengkapi semua informasi produk dengan benar.';
     } else {
-        $error = "Format file tidak didukung! Gunakan JPG, JPEG, atau PNG.";
+        $uploaded_filenames = [];
+        $transaction_started = false;
+        try {
+            $category_id = resolve_product_category($_POST);
+            $uploaded_filenames = save_product_image_uploads($_FILES['foto'] ?? [], 5, true);
+            $cover_filename = $uploaded_filenames[0];
+            $conn->begin_transaction();
+            $transaction_started = true;
+            $stmt = $conn->prepare('INSERT INTO products (user_id, category_id, nama_produk, deskripsi, harga, kondisi, foto) VALUES (?, ?, ?, ?, ?, ?, ?)');
+            $stmt->bind_param('iississ', $user['id'], $category_id, $name, $description, $price, $condition, $cover_filename);
+            $stmt->execute();
+            $product_id = (int) $conn->insert_id;
+            insert_product_gallery_images($product_id, array_slice($uploaded_filenames, 1));
+            $conn->commit();
+            $transaction_started = false;
+            flash('success', 'Produk berhasil ditambahkan.');
+            header('Location: produk_saya.php');
+            exit;
+        } catch (mysqli_sql_exception $exception) {
+            if ($transaction_started) {
+                $conn->rollback();
+            }
+            remove_product_image_files($uploaded_filenames);
+            throw $exception;
+        } catch (InvalidArgumentException|RuntimeException $exception) {
+            if ($transaction_started) {
+                $conn->rollback();
+            }
+            remove_product_image_files($uploaded_filenames);
+            $error = $exception->getMessage();
+        }
     }
 }
+$posted_category_choice = $_POST['category_id'] ?? '';
+$selected_category_id = is_string($posted_category_choice) || is_int($posted_category_choice)
+    ? (string) $posted_category_choice
+    : '';
+$new_category_input = $_POST['new_category_name'] ?? '';
+$new_category_name = is_string($new_category_input) ? $new_category_input : '';
+require 'includes/header.php';
 ?>
-
-<!DOCTYPE html>
-<html lang="id">
-<head>
-    <meta charset="UTF-8">
-    <title>Tambah Produk - LapakKampus</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <style>
-        body { background-color: #f8f9fa; }
-        .sidebar {
-            min-height: 100vh;
-            background: #ffffff;
-            border-right: 1px solid #dee2e6;
-            position: fixed;
-            width: 250px;
-            top: 0;
-            left: 0;
-            padding-top: 20px;
-            z-index: 100;
-        }
-        .sidebar .brand {
-            font-size: 1.25rem;
-            font-weight: bold;
-            color: #0d6efd;
-            padding: 0 20px 20px 20px;
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
-        .sidebar .nav-link {
-            color: #495057;
-            padding: 12px 20px;
-            font-weight: 500;
-            display: flex;
-            align-items: center;
-            gap: 12px;
-        }
-        .sidebar .nav-link:hover, .sidebar .nav-link.active {
-            color: #0d6efd;
-            background-color: #f1f8ff;
-            border-right: 4px solid #0d6efd;
-        }
-        .main-content {
-            margin-left: 250px;
-            padding: 30px;
-        }
-        .top-navbar {
-            background: #ffffff;
-            padding: 12px 30px;
-            border-bottom: 1px solid #dee2e6;
-            margin-left: 250px;
-            position: sticky;
-            top: 0;
-            z-index: 99;
-        }
-    </style>
-</head>
-<body>
-
-    <!-- SIDEBAR KIRI -->
-    <div class="sidebar d-none d-md-block shadow-sm">
-        <div class="brand">
-            <i class="fa-solid fa-graduation-cap"></i> LapakKampus
-        </div>
-        <ul class="nav flex-column mt-2">
-            <li class="nav-item">
-                <a class="nav-link" href="index.php"><i class="fa-solid fa-house"></i> Beranda</a>
-            </li>
-            <li class="nav-item">
-                <a class="nav-link" href="#"><i class="fa-solid fa-tags"></i> Kategori</a>
-            </li>
-            <li class="nav-item">
-                <a class="nav-link active" href="tambah_produk.php"><i class="fa-solid fa-box"></i> Produk Saya</a>
-            </li>
-            <li class="nav-item">
-                <a class="nav-link" href="#"><i class="fa-solid fa-comments"></i> Chat</a>
-            </li>
-            <li class="nav-item">
-                <a class="nav-link" href="#"><i class="fa-solid fa-user"></i> Profil</a>
-            </li>
-            <li class="nav-item mt-4">
-                <a class="nav-link text-danger" href="logout.php"><i class="fa-solid fa-right-from-bracket"></i> Logout</a>
-            </li>
-        </ul>
-    </div>
-
-    <!-- NAVBAR ATAS -->
-    <div class="top-navbar d-flex justify-content-between align-items-center shadow-sm">
-        <h5 class="fw-bold m-0 text-dark"><i class="fa-solid fa-plus-circle text-primary"></i> Tambah Produk</h5>
-        <div class="d-flex align-items-center gap-2">
-            <div class="bg-primary text-white rounded-circle d-flex justify-content-center align-items-center fw-bold" style="width: 35px; height: 35px;">
-                <?php echo strtoupper(substr($_SESSION['nama'], 0, 1)); ?>
-            </div>
-            <span class="fw-semibold text-dark"><?php echo htmlspecialchars($_SESSION['nama']); ?></span>
-        </div>
-    </div>
-
-    <!-- KONTEN UTAMA -->
-    <div class="main-content">
-        <div class="row justify-content-center">
-            <div class="col-md-8">
-                <div class="card border-0 shadow-sm rounded-4 p-4 bg-white">
-                    
-                    <?php if ($error) { ?>
-                        <div class="alert alert-danger" role="alert"><?php echo $error; ?></div>
-                    <?php } ?>
-                    <?php if ($sukses) { ?>
-                        <div class="alert alert-success" role="alert"><?php echo $sukses; ?> Mengalihkan ke beranda...</div>
-                    <?php } ?>
-
-                    <form action="" method="POST" enctype="multipart/form-data">
-                        <div class="mb-3">
-                            <label class="form-label fw-semibold">Nama Produk <span class="text-danger">*</span></label>
-                            <input type="text" class="form-control" name="nama_produk" placeholder="Contoh: Laptop Asus X441U" required>
-                        </div>
-
-                        <div class="mb-3">
-                            <label class="form-label fw-semibold">Kategori <span class="text-danger">*</span></label>
-                            <select class="form-select" name="kategori" required>
-                                <option value="" selected disabled>Pilih kategori</option>
-                                <option value="Laptop">Laptop</option>
-                                <option value="Buku">Buku</option>
-                                <option value="Kipas Angin">Kipas Angin</option>
-                                <option value="Perlengkapan Kos">Perlengkapan Kos</option>
-                                <option value="Fashion">Fashion</option>
-                                <option value="Lainnya">Lainnya</option>
-                            </select>
-                        </div>
-
-                        <div class="mb-3">
-                            <label class="form-label fw-semibold">Harga (Rp) <span class="text-danger">*</span></label>
-                            <input type="number" class="form-control" name="harga" placeholder="Contoh: 3500000" required>
-                        </div>
-
-                        <div class="mb-3">
-                            <label class="form-label fw-semibold">Deskripsi Produk <span class="text-danger">*</span></label>
-                            <textarea class="form-control" name="deskripsi" rows="4" placeholder="Jelaskan kondisi barang, kelengkapan, dll..." required></textarea>
-                        </div>
-
-                        <div class="mb-4">
-                            <label class="form-label fw-semibold">Foto Produk (PNG, JPG, Max 2MB) <span class="text-danger">*</span></label>
-                            <input type="file" class="form-control" name="foto" accept=".jpg, .jpeg, .png" required>
-                        </div>
-
-                        <div class="d-flex justify-content-end gap-2">
-                            <a href="index.php" class="btn btn-light border px-4">Batal</a>
-                            <button type="submit" name="submit" class="btn btn-primary px-4 fw-semibold">Simpan Produk</button>
-                        </div>
-                    </form>
-
+<div class="mb-4"><span class="eyebrow">Mulai berjualan</span><h1 class="page-heading mt-1">Tambah produk</h1></div>
+<div class="content-card">
+    <?php if ($error): ?><div class="alert alert-danger"><?= e($error) ?></div><?php endif; ?>
+    <form method="post" enctype="multipart/form-data">
+        <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
+        <div class="row g-3">
+            <div class="col-md-6"><label class="form-label fw-bold" for="nama_produk">Nama produk</label><input class="form-control" id="nama_produk" name="nama_produk" maxlength="150" value="<?= e($_POST['nama_produk'] ?? '') ?>" required></div>
+            <div class="col-md-6" data-category-field>
+                <label class="form-label fw-bold" for="category_id">Kategori</label>
+                <select class="form-select" id="category_id" name="category_id" data-category-select required>
+                    <option value="">Pilih kategori</option>
+                    <?php while ($category = $categories->fetch_assoc()): ?>
+                        <option value="<?= (int) $category['id'] ?>" <?= $selected_category_id === (string) $category['id'] ? 'selected' : '' ?>><?= e($category['nama_kategori']) ?></option>
+                    <?php endwhile; ?>
+                    <option value="new" <?= $selected_category_id === 'new' ? 'selected' : '' ?>>+ Tambah kategori baru</option>
+                </select>
+                <div data-new-category-field <?= $selected_category_id === 'new' ? '' : 'hidden' ?>>
+                    <label class="form-label mt-2" for="new_category_name">Nama kategori baru</label>
+                    <input class="form-control" id="new_category_name" name="new_category_name" maxlength="50" value="<?= e($new_category_name) ?>" data-new-category-input <?= $selected_category_id === 'new' ? 'required' : 'disabled' ?>>
                 </div>
+                <div class="form-text">Pilih satu kategori yang tersedia atau tambahkan kategori baru (maksimal 50 karakter).</div>
+            </div>
+            <div class="col-md-6"><label class="form-label fw-bold" for="harga">Harga (Rp)</label><input class="form-control" id="harga" name="harga" type="number" min="1" step="1" value="<?= e($_POST['harga'] ?? '') ?>" required></div>
+            <div class="col-md-6"><label class="form-label fw-bold" for="kondisi">Kondisi</label><select class="form-select" id="kondisi" name="kondisi" required><option value="Bekas">Bekas</option><option value="Baru" <?= ($_POST['kondisi'] ?? '') === 'Baru' ? 'selected' : '' ?>>Baru</option></select></div>
+            <div class="col-12"><label class="form-label fw-bold" for="deskripsi">Deskripsi</label><textarea class="form-control" id="deskripsi" name="deskripsi" rows="5" required><?= e($_POST['deskripsi'] ?? '') ?></textarea></div>
+            <div class="col-12">
+                <label class="form-label fw-bold" for="foto">Foto produk</label>
+                <div data-photo-field>
+                    <div class="upload-zone" data-upload-zone>
+                        <input class="visually-hidden" id="foto" name="foto[]" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" data-image-input data-photo-actions data-max-files="5" data-max-total-size="7340032" multiple required>
+                        <label class="upload-prompt" for="foto"><span class="upload-icon"><i class="fa-solid fa-plus"></i></span><strong data-file-name>Tambah foto produk (bisa pilih beberapa)</strong><small>JPG, PNG, atau WEBP · Maksimal 5 foto, 2 MB per foto, total 7 MB</small></label>
+                        <div class="edit-photo-preview-box" data-image-preview></div>
+                    </div>
+                </div>
+                <div class="form-text">Foto pertama menjadi foto utama; semua foto tampil di detail produk.</div>
             </div>
         </div>
-    </div>
-
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-</body>
-</html>
+        <div class="d-flex justify-content-end gap-2 mt-4"><a class="btn btn-light border" href="produk_saya.php">Batal</a><button class="btn btn-primary" type="submit">Simpan produk</button></div>
+    </form>
+</div>
+<?php require 'includes/footer.php'; ?>
